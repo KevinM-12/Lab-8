@@ -29,24 +29,39 @@ const statusDescription = document.getElementById("status-description");
 startButton.addEventListener("click", init);
 stopButton.addEventListener("click", stop);
 
+
 async function init() {
     try {
         startButton.disabled = true;
         startButton.textContent = "Cargando modelo...";
 
-        if (!model) {
-            const modelURL = URL + "model.json";
-            const metadataURL = URL + "metadata.json";
+        console.log("1. Iniciando carga del modelo...");
 
-            model = await tmPose.load(modelURL, metadataURL);
+        if (!model) {
+            model = await tmPose.load(
+                "./my_pose_model/model.json",
+                "./my_pose_model/metadata.json"
+            );
+
             maxPredictions = model.getTotalClasses();
+            console.log("2. Modelo cargado correctamente");
         }
 
+        console.log("3. Solicitando acceso a la cámara...");
+
         webcam = new tmPose.Webcam(300, 300, true);
+
         await webcam.setup();
+
+        console.log("4. Cámara activada correctamente");
+
         await webcam.play();
 
-        const webcamContainer = document.getElementById("webcam-container");
+        console.log("5. Cámara reproduciendo");
+
+        const webcamContainer =
+            document.getElementById("webcam-container");
+
         webcamContainer.innerHTML = "";
         webcamContainer.appendChild(webcam.canvas);
 
@@ -64,18 +79,18 @@ async function init() {
 
         stopButton.disabled = false;
 
-        window.cancelAnimationFrame(animationId);
         loop();
 
     } catch (error) {
-        console.error("Error al iniciar:", error);
+        console.error("ERROR DEL SISTEMA:", error);
 
-        alert("No se pudo iniciar el sistema. Verifica el modelo y los permisos de cámara.");
+        alert("Error al iniciar: " + error.message);
 
         startButton.disabled = false;
         startButton.textContent = "Iniciar monitoreo";
     }
 }
+
 
 async function loop() {
     if (!running) return;
