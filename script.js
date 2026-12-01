@@ -13,8 +13,15 @@ let alertCount = 0;
 let badPostureStart = null;
 let alertRegistered = false;
 
+// Configuración
 const THRESHOLD = 0.80;
 const ALERT_DELAY = 3000;
+const VOICE_INTERVAL = 5000;
+
+// Control de audio
+let lastVoiceTime = 0;
+let lastVoiceType = null;
+let absentVoicePlayed = false;
 
 const startButton = document.getElementById("start-button");
 const stopButton = document.getElementById("stop-button");
@@ -30,6 +37,10 @@ startButton.addEventListener("click", init);
 stopButton.addEventListener("click", stop);
 
 
+// =====================================
+// INICIAR SISTEMA
+// =====================================
+
 async function init() {
     try {
         startButton.disabled = true;
@@ -44,6 +55,7 @@ async function init() {
             );
 
             maxPredictions = model.getTotalClasses();
+
             console.log("2. Modelo cargado correctamente");
         }
 
@@ -52,12 +64,9 @@ async function init() {
         webcam = new tmPose.Webcam(300, 300, true);
 
         await webcam.setup();
-
-        console.log("4. Cámara activada correctamente");
-
         await webcam.play();
 
-        console.log("5. Cámara reproduciendo");
+        console.log("4. Cámara activada correctamente");
 
         const webcamContainer =
             document.getElementById("webcam-container");
@@ -79,6 +88,14 @@ async function init() {
 
         stopButton.disabled = false;
 
+        // Reiniciar controles de audio
+        lastVoiceTime = 0;
+        lastVoiceType = null;
+        absentVoicePlayed = false;
+
+        // Permitir que el navegador prepare el audio
+        window.speechSynthesis.cancel();
+
         loop();
 
     } catch (error) {
@@ -92,40 +109,121 @@ async function init() {
 }
 
 
-async function loop() {
-    if (!running) return;
+// =====================================
+// SISTEMA DE VOZ
+// =====================================
 
-    webcam.update();
+function reproducirAviso(mensaje, tipo) {
 
-    await predict();
+    if (!("speechSynthesis" in window)) {
+        console.warn("El navegador no admite síntesis de voz.");
+        return;
+    }
 
-    animationId = window.requestAnimationFrame(loop);
+    const ahora = Date.now();
+
+    // Evitar repetir el mismo mensaje constantemente
+    if (
+        tipo === lastVoiceType &&
+        ahora - lastVoiceTime < VOICE_INTERVAL
+    ) {
+        return;
+    }
+
+    // No interrumpir un mensaje que ya se está reproduciendo
+    if (window.speechSynthesis.speaking) {
+        return;
+    }
+
+    const voz = new SpeechSynthesisUtterance(mensaje);
+
+    voz.lang = "es-PE";
+    voz.rate = 0.95;
+    voz.pitch = 1;
+    voz.volume = 1;
+
+    lastVoiceTime = ahora;
+    lastVoiceType = tipo;
+
+    window.speechSynthesis.speak(voz);
 }
 
-async function predict() {
-    const { pose, posenetOutput } = await model.estimatePose(webcam.canvas);
 
+// =====================================
+// BUCLE PRINCIPAL
+// =====================================
+
+async function loop() {
+
+    if (!running) return;
+
+    try {
+        webcam.update();
+
+        await predict();
+
+    } catch (error) {
+        console.error("Error durante la predicción:", error);
+
+        running = false;
+
+        startButton.disabled = false;
+        startButton.textContent = "Reintentar";
+
+        stopButton.disabled = false;
+
+        return;
+    }
+
+    if (running) {
+        animationId = window.requestAnimationFrame(loop);
+    }
+}
+
+
+// =====================================
+// PREDICCIÓN
+// =====================================
+
+async function predict() {
+
+    const { pose, posenetOutput } =
+        await model.estimatePose(webcam.canvas);
+
+    // Dibujar primero la cámara
+    drawPose(pose);
+
+    // Clasificar postura
     const prediction = await model.predict(posenetOutput);
 
     let bestPrediction = prediction[0];
 
     for (let i = 1; i < prediction.length; i++) {
-        if (prediction[i].probability > bestPrediction.probability) {
+
+        if (
+            prediction[i].probability >
+            bestPrediction.probability
+        ) {
             bestPrediction = prediction[i];
         }
     }
 
-    drawPose(pose);
-
     updatePredictions(prediction, bestPrediction);
 }
 
+
+// =====================================
+// DIBUJAR ESQUELETO
+// =====================================
+
 function drawPose(pose) {
+
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     ctx.drawImage(webcam.canvas, 0, 0);
 
     if (pose) {
+
         const minPartConfidence = 0.5;
 
         tmPose.drawKeypoints(
@@ -142,10 +240,17 @@ function drawPose(pose) {
     }
 }
 
+
+// =====================================
+// ACTUALIZAR RESULTADOS
+// =====================================
+
 function updatePredictions(predictions, bestPrediction) {
 
     predictions.forEach(prediction => {
-        const probability = (prediction.probability * 100).toFixed(1) + "%";
+
+        const probability =
+            (prediction.probability * 100).toFixed(1) + "%";
 
         if (prediction.className === "Postura Correcta") {
             document.getElementById("correct-value").textContent = probability;
@@ -161,6 +266,7 @@ function updatePredictions(predictions, bestPrediction) {
     });
 
     const confidence = bestPrediction.probability;
+
     const percentage = (confidence * 100).toFixed(1);
 
     document.getElementById("confidence-label").textContent =
@@ -172,7 +278,10 @@ function updatePredictions(predictions, bestPrediction) {
     document.getElementById("confidence-bar").style.width =
         percentage + "%";
 
+
+    // Resultado incierto
     if (confidence < THRESHOLD) {
+
         setStatus(
             "yellow",
             "Resultado incierto",
@@ -180,12 +289,17 @@ function updatePredictions(predictions, bestPrediction) {
         );
 
         resetBadPostureTimer();
+
+        absentVoicePlayed = false;
+
         return;
     }
+
 
     switch (bestPrediction.className) {
 
         case "Postura Correcta":
+
             setStatus(
                 "green",
                 "Postura correcta",
@@ -193,19 +307,29 @@ function updatePredictions(predictions, bestPrediction) {
             );
 
             resetBadPostureTimer();
+
+            absentVoicePlayed = false;
+
             break;
 
+
         case "Mala Postura":
+
             setStatus(
                 "red",
                 "Mala postura",
                 "Corrige tu posición para evitar molestias."
             );
 
+            absentVoicePlayed = false;
+
             registerBadPosture();
+
             break;
 
+
         case "Ausente":
+
             setStatus(
                 "yellow",
                 "Usuario ausente",
@@ -213,9 +337,23 @@ function updatePredictions(predictions, bestPrediction) {
             );
 
             resetBadPostureTimer();
+
+            // Avisar una sola vez por episodio de ausencia
+            if (!absentVoicePlayed) {
+
+                reproducirAviso(
+                    "No se detecta ninguna persona frente a la cámara.",
+                    "ausente"
+                );
+
+                absentVoicePlayed = true;
+            }
+
             break;
 
+
         default:
+
             setStatus(
                 "yellow",
                 "Estado desconocido",
@@ -223,56 +361,105 @@ function updatePredictions(predictions, bestPrediction) {
             );
 
             resetBadPostureTimer();
+
+            absentVoicePlayed = false;
     }
 }
 
+
+// =====================================
+// INDICADOR VISUAL
+// =====================================
+
 function setStatus(color, title, description) {
+
     trafficLight.className = "traffic-light " + color;
 
     statusText.textContent = title;
+
     statusDescription.textContent = description;
 }
 
+
+// =====================================
+// ALERTA DE MALA POSTURA
+// =====================================
+
 function registerBadPosture() {
+
     if (badPostureStart === null) {
+
         badPostureStart = Date.now();
     }
 
     const elapsed = Date.now() - badPostureStart;
 
     if (elapsed >= ALERT_DELAY && !alertRegistered) {
+
         alertCount++;
 
-        document.getElementById("alert-count").textContent = alertCount;
+        document.getElementById("alert-count").textContent =
+            alertCount;
 
         alertRegistered = true;
+
+        // Aviso de voz
+        reproducirAviso(
+            "Atención, corrige tu postura, por favor.",
+            "mala-postura"
+        );
     }
 }
 
+
+// =====================================
+// REINICIAR TEMPORIZADOR
+// =====================================
+
 function resetBadPostureTimer() {
+
     badPostureStart = null;
+
     alertRegistered = false;
 }
 
+
+// =====================================
+// DETENER SISTEMA
+// =====================================
+
 function stop() {
+
     running = false;
 
     if (animationId !== null) {
+
         window.cancelAnimationFrame(animationId);
     }
 
+    // Detener voz
+    if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+    }
+
     if (webcam) {
+
         webcam.stop();
     }
 
-    const webcamContainer = document.getElementById("webcam-container");
+    const webcamContainer =
+        document.getElementById("webcam-container");
+
     webcamContainer.innerHTML = "";
 
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (ctx) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
 
     placeholder.style.display = "block";
 
     startButton.disabled = false;
+
     startButton.textContent = "Iniciar monitoreo";
 
     stopButton.disabled = true;
@@ -292,4 +479,6 @@ function stop() {
     document.getElementById("absent-value").textContent = "0%";
 
     resetBadPostureTimer();
+
+    absentVoicePlayed = false;
 }
